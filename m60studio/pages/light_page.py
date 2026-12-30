@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
@@ -82,8 +83,16 @@ class LightPage(QWidget):
         self._audio.level_changed.connect(self._on_audio_level)
         self._audio.error.connect(self._on_audio_error)
         self._syncing = False
+        self._sync_pending = None
+        self._sync_started = 0.0
+        self._last_sync_ms = None
+        self._sync_timeout_ms = 1500
         self._presets_path = os.path.join(data_root(), "light_presets.json")
         self._saved = self._load_presets()
+
+        self._sync_timer = QTimer(self)
+        self._sync_timer.setSingleShot(True)
+        self._sync_timer.timeout.connect(self._on_sync_timeout)
 
         self._timer = QTimer(self)
         self._timer.setInterval(33)
@@ -293,7 +302,7 @@ class LightPage(QWidget):
         sl.addStretch(1)
         root.addWidget(sw_wrap)
 
-        self._bright_slider = self._add_slider(root, "亮度", 10, 100, 72, "fill", theme.ACCENT, "%")
+        self._bright_slider = self._add_slider(root, "亮度", 10, 100, 50, "fill", theme.ACCENT, "%")
         self._sat_slider = self._add_slider(root, "饱和度", 0, 100, 100, "fill", theme.ACCENT2, "%")
         self._hue_slider = self._add_slider(root, "色相", 0, 360, 0, "hue", theme.ACCENT, "°")
         self._speed_slider = self._add_slider(root, "速度", 10, 100, 40, "fill", theme.ACCENT2, "x")
@@ -309,9 +318,11 @@ class LightPage(QWidget):
         save_btn.clicked.connect(self._on_save_preset)
         fl.addWidget(save_btn)
         fl.addStretch(1)
-        link = LinkLabel("同步到键盘 →")
-        link.mousePressEvent = lambda e: self._on_sync_clicked()
-        fl.addWidget(link)
+        self._sync_btn = TinyButton("同步到键盘 →")
+        self._sync_btn.setObjectName("syncButton")
+        self._sync_btn.setToolTip("将当前灯效模式、亮度、色相、饱和度完整写入 M60 并等待键盘确认")
+        self._sync_btn.clicked.connect(self._on_sync_clicked)
+        fl.addWidget(self._sync_btn)
         root.addWidget(foot)
 
         saved_wrap = QWidget()
@@ -395,10 +406,15 @@ class LightPage(QWidget):
                 self._link.request_state()
         else:
             self._conn_chip.setText('<span style="color:#7c8699">●</span> M60 未连接')
+            if self._sync_pending is not None:
+                self._finish_sync(False, "同步中断：键盘连接已断开")
 
     def _on_line(self, line: str):
         if line.startswith("ERR"):
-            self._preview_label.setText("键盘返回错误: %s" % line)
+            if self._sync_pending is not None:
+                self._finish_sync(False, "同步失败：键盘返回错误 %s" % line)
+            else:
+                self._preview_label.setText("键盘返回错误: %s" % line)
 
     def _on_read_state(self):
         if self._link is None or not self._link.is_connected():
@@ -407,23 +423,77 @@ class LightPage(QWidget):
         self._link.request_state()
         self._preview_label.setText("已请求键盘状态…")
 
+    # ---------- 灯效同步(带确认与状态反馈) ----------
+    def _cancel_sync_pending(self):
+        if self._sync_pending is None:
+            return
+        self._sync_timer.stop()
+        self._sync_pending = None
+        self._sync_btn.setEnabled(True)
+        self._sync_btn.setText("同步到键盘 →")
+
+    def _finish_sync(self, success: bool, message: str):
+        self._sync_timer.stop()
+        self._sync_pending = None
+        self._sync_btn.setEnabled(True)
+        self._sync_btn.setText("同步到键盘 →")
+        self._preview_label.setText(message)
+
+    def _on_sync_timeout(self):
+        if self._sync_pending is not None:
+            self._finish_sync(False, "同步超时：键盘未确认灯效参数，请检查连接后重试")
+
+    @staticmethod
+    def _sync_state_matches(state: dict, expected: dict) -> bool:
+        try:
+            return (
+                int(state.get("mode", -1)) == expected["mode"]
+                and bool(state.get("enabled", False)) == expected["enabled"]
+                and (int(state.get("hue", -1)) & 0xFF) == expected["hue"]
+                and int(state.get("sat", -1)) == expected["sat"]
+                and int(state.get("val", -1)) == expected["val"]
+            )
+        except (TypeError, ValueError):
+            return False
+
     def _on_sync_clicked(self):
-        if self._link is None or not self._link.is_connected():
+        if self._sync_pending is not None:
+            return
+        link = self._link
+        if link is None or not link.is_connected():
             self._preview_label.setText("键盘未连接，无法同步")
             return
-        self._link.set_mode(self._mode)
-        self._link.set_brightness(self._val)
-        self._link.set_hue(self._hue)
-        self._link.set_sat(self._sat)
-        self._link.request_state()
-        self._preview_label.setText("已同步到键盘")
+        expected = {
+            "mode": int(self._mode),
+            "enabled": True,
+            "hue": int(self._hue) & 0xFF,
+            "sat": max(0, min(255, int(self._sat))),
+            "val": max(1, min(255, int(self._val))),
+        }
+        self._sync_pending = expected
+        self._sync_started = time.monotonic()
+        self._sync_btn.setEnabled(False)
+        self._sync_btn.setText("同步中…")
+        self._preview_label.setText("正在同步灯效到键盘…")
+        self._sync_timer.start(self._sync_timeout_ms)
+        try:
+            ok_mode = link.set_mode(expected["mode"])
+            ok_bright = link.set_brightness(expected["val"])
+            ok_hue = link.set_hue(expected["hue"])
+            ok_sat = link.set_sat(expected["sat"])
+            ok_state = link.request_state()
+        except Exception as exc:  # noqa: BLE001
+            self._finish_sync(False, "同步失败：%s" % exc)
+            return
+        if not (ok_mode and ok_bright and ok_hue and ok_sat and ok_state):
+            self._finish_sync(False, "同步失败：串口写入失败，请检查 M60 连接")
 
-    def _on_light_state(self, state: dict):
+    def _apply_state_to_controls(self, state: dict):
         self._syncing = True
         try:
             self._mode = int(state.get("mode", 0))
             self._enabled = bool(state.get("enabled", True))
-            self._hue = int(state.get("hue", 0))
+            self._hue = int(state.get("hue", 0)) & 0xFF
             self._sat = int(state.get("sat", 255))
             self._val = int(state.get("val", 128))
             btn = self._preset_buttons.get(self._mode)
@@ -432,40 +502,78 @@ class LightPage(QWidget):
             self._bright_slider.set_value(int(round(self._val / 255.0 * 100)))
             self._sat_slider.set_value(int(round(self._sat / 255.0 * 100)))
             self._hue_slider.set_value(light_mod.hue_byte_to_deg(self._hue))
-            self._update_labels()
-            self._apply_preview()
         finally:
             self._syncing = False
 
+    def _on_light_state(self, state: dict):
+        if self._sync_pending is not None:
+            if not self._sync_state_matches(state, self._sync_pending):
+                # 收到同步前遗留/中途的旧状态:忽略,不能覆盖用户待同步的参数
+                return
+            self._apply_state_to_controls(state)
+            self._update_labels()
+            self._apply_preview()
+            elapsed = max(0, int(round((time.monotonic() - self._sync_started) * 1000)))
+            self._last_sync_ms = elapsed
+            name = light_mod.MODE_NAMES.get(self._mode, "未知")
+            self._finish_sync(
+                True,
+                "已同步到键盘 ✓ %s · 亮度 %d%% · 色相 %d° · 饱和 %d%% · %dms" % (
+                    name,
+                    int(round(self._val / 255.0 * 100)),
+                    light_mod.hue_byte_to_deg(self._hue),
+                    int(round(self._sat / 255.0 * 100)),
+                    elapsed,
+                ),
+            )
+            return
+        self._apply_state_to_controls(state)
+        self._update_labels()
+        self._apply_preview()
+
+    def on_app_active(self, active: bool):
+        """App 回到前台时重新拉取键盘灯效状态,避免后台期间状态陈旧。"""
+        if (active and self._link is not None and self._link.is_connected()
+                and self._sync_pending is None):
+            self._link.request_state()
+
     # ---------- 控件回调 ----------
     def _on_mode_clicked(self, mode: int):
+        if not self._syncing:
+            self._cancel_sync_pending()
         self._mode = mode
         self._enabled = True
-        if self._link is not None and not self._syncing:
+        if self._link is not None and self._link.is_connected() and not self._syncing:
             self._link.set_mode(mode)
         self._update_labels()
         self._apply_preview()
 
     def _on_brightness(self, percent: int):
+        if not self._syncing:
+            self._cancel_sync_pending()
         val = max(1, min(255, int(round(percent / 100.0 * 255))))
         self._val = val
-        if self._link is not None and not self._syncing:
+        if self._link is not None and self._link.is_connected() and not self._syncing:
             self._link.set_brightness(val)
         self._update_labels()
         self._apply_preview()
 
     def _on_sat(self, percent: int):
+        if not self._syncing:
+            self._cancel_sync_pending()
         sat = max(0, min(255, int(round(percent / 100.0 * 255))))
         self._sat = sat
-        if self._link is not None and not self._syncing:
+        if self._link is not None and self._link.is_connected() and not self._syncing:
             self._link.set_sat(sat)
         self._update_labels()
         self._apply_preview()
 
     def _on_hue(self, deg: int):
+        if not self._syncing:
+            self._cancel_sync_pending()
         hue = light_mod.hue_deg_to_byte(deg)
         self._hue = hue
-        if self._link is not None and not self._syncing:
+        if self._link is not None and self._link.is_connected() and not self._syncing:
             self._link.set_hue(hue)
         self._update_labels()
         self._apply_preview()
@@ -627,7 +735,8 @@ class LightPage(QWidget):
             self._audio_counter += 1
             self._audio_level *= 0.94
         self._apply_preview()
-        if self._link is not None and self._link.is_connected():
+        if (self._link is not None and self._link.is_connected()
+                and self._sync_pending is None):
             if self._audio_on and self._audio_counter % 4 == 0:
                 level = 0.25 + 0.75 * self._audio_level
                 self._link.set_brightness(max(1, int(self._val * level)))
@@ -706,6 +815,7 @@ class LightPage(QWidget):
         self._preview_label.setText("已保存: %s" % name)
 
     def _apply_saved(self, preset: dict):
+        self._cancel_sync_pending()
         self._syncing = True
         try:
             self._mode = int(preset.get("mode", 7))
@@ -759,6 +869,7 @@ class LightPage(QWidget):
         self._refresh_audio_devices()
 
     def shutdown(self):
+        self._sync_timer.stop()
         self._timer.stop()
         self._audio.stop()
         if (self._music_on or self._audio_on) and self._link is not None and self._link.is_connected():

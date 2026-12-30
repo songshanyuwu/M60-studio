@@ -14,6 +14,7 @@ DEFAULTS = {
     "led_alert": True,
     "start_page": "stats",
     "theme": "dark",
+    "typing_sound": "blue",
 }
 
 

@@ -440,6 +440,7 @@ class MainWindow(QMainWindow):
         self.pomodoro_page.pomodoro_changed.connect(self.stats_page.reload)
         self.transfer_page.data_imported.connect(self._on_data_imported)
         self.prefs_page.settings_changed.connect(self._on_settings_changed)
+        self.prefs_page.typing_sound_changed.connect(self._on_typing_sound_changed)
         self.prefs_page.reset_requested.connect(self._on_data_reset)
         self.link.key_event.connect(self._on_link_key)
         self.link.connected_changed.connect(self._on_link_connected)
@@ -496,6 +497,10 @@ class MainWindow(QMainWindow):
     def _on_settings_changed(self):
         self.pomodoro_page.reload_data()
 
+    def _on_typing_sound_changed(self, key: str):
+        """偏好设置切换敲击音效后,立即应用到正在播放的打字音效并试听。"""
+        self.stats_page.apply_typing_sound_setting(key=key, preview=True)
+
     def _on_data_imported(self):
         self.stats_page.reload()
         self.light_page.reload_data()
@@ -528,6 +533,17 @@ class MainWindow(QMainWindow):
             self.overview_page.handle_matrix_key(index, pressed)
         elif current is self.diagnostics_page:
             self.diagnostics_page.handle_matrix_key(index, pressed)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.ActivationChange:
+            if hasattr(self, "light_page"):
+                self.light_page.on_app_active(self.isActiveWindow())
+        super().changeEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "light_page") and self.isActiveWindow():
+            self.light_page.on_app_active(True)
 
     def eventFilter(self, obj, event):
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and self.isActiveWindow():

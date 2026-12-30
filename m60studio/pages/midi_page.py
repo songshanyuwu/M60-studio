@@ -25,6 +25,7 @@ from ..widgets.common import (Card, Chip, LinkLabel, SegmentedControl, TinyButto
                               make_label, rounded_path, style_combo)
 from ..widgets.keyboard import KeyboardWidget
 from ..widgets.light_card import ColorSwatch, GradientSlider
+from ..widgets.piano import PianoWidget
 from .light_page import TogglePill
 
 LED_COLORS = [
@@ -43,7 +44,7 @@ class ChordPad(QAbstractButton):
     def __init__(self, chord: dict, parent=None):
         super().__init__(parent)
         self.chord = chord
-        self.setFixedHeight(54)
+        self.setFixedHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -59,7 +60,7 @@ class ChordPad(QAbstractButton):
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         down = self.isDown()
         hover = self.underMouse()
-        path = rounded_path(r, 11)
+        path = rounded_path(r, 9)
         g = QLinearGradient(0, 0, 0, h)
         if down:
             g.setColorAt(0.0, theme.accent_alpha(60))
@@ -72,16 +73,16 @@ class ChordPad(QAbstractButton):
         p.fillPath(path, QBrush(g))
         p.drawPath(path)
         chord = self.chord
-        p.setFont(font(15, QFont.Weight.DemiBold, spacing=0.2))
+        p.setFont(font(13, QFont.Weight.DemiBold, spacing=0.2))
         p.setPen(QColor(theme.STRONG) if down else QColor(theme.TEXT))
-        p.drawText(QPointF(12, 24), chord["name"])
-        p.setFont(font(10, QFont.Weight.Medium))
+        p.drawText(QPointF(10, 19), chord["name"])
+        p.setFont(font(9, QFont.Weight.Medium))
         p.setPen(QColor(theme.ACCENT) if down else QColor(theme.MUTED))
         fm = QFontMetricsF(p.font())
-        p.drawText(QPointF(w - 12 - fm.horizontalAdvance(chord["degree"]), 22), chord["degree"])
-        p.setFont(font(9.5))
+        p.drawText(QPointF(w - 10 - fm.horizontalAdvance(chord["degree"]), 18), chord["degree"])
+        p.setFont(font(8.5))
         p.setPen(QColor(theme.MUTED))
-        p.drawText(QPointF(12, 42), " ".join(chord["note_names"]))
+        p.drawText(QPointF(10, 33), " ".join(chord["note_names"]))
 
 
 class StepSlot(QAbstractButton):
@@ -91,7 +92,7 @@ class StepSlot(QAbstractButton):
         self.chord = None
         self.selected = False
         self.playing = False
-        self.setFixedHeight(54)
+        self.setFixedHeight(46)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -143,6 +144,8 @@ class MidiPage(QWidget):
         self._midi = midi_mod.MidiOutput()
         self._synth = SynthEngine(self)
         self._synth_on = True
+        self._instrument = "chords"
+        self._piano_codes = {}
         self._root_pc = 0
         self._scale = "major"
         self._octave = 4
@@ -177,21 +180,21 @@ class MidiPage(QWidget):
         self._seq_timer.timeout.connect(self._seq_tick)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 22, 24, 24)
-        root.setSpacing(16)
+        root.setContentsMargins(20, 12, 22, 10)
+        root.setSpacing(10)
         root.addWidget(self._build_topbar())
 
         grid = QHBoxLayout()
-        grid.setSpacing(16)
+        grid.setSpacing(12)
         left = QVBoxLayout()
-        left.setSpacing(16)
+        left.setSpacing(10)
         left.addWidget(self._build_chord_card())
         left.addWidget(self._build_sequencer_card())
         left.addStretch(1)
         grid.addLayout(left, 1)
 
         right = QVBoxLayout()
-        right.setSpacing(16)
+        right.setSpacing(10)
         self._midi_card = self._build_midi_card()
         self._midi_card.setFixedWidth(318)
         right.addWidget(self._midi_card)
@@ -240,17 +243,20 @@ class MidiPage(QWidget):
         root.setSpacing(0)
         head = QWidget()
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(18, 14, 18, 0)
-        hl.setSpacing(12)
+        hl.setContentsMargins(18, 10, 18, 0)
+        hl.setSpacing(10)
         titles = QVBoxLayout()
-        titles.setSpacing(3)
+        titles.setSpacing(2)
         titles.addWidget(make_label("和弦键盘", 14, QFont.Weight.DemiBold, spacing=0.2))
         titles.addWidget(make_label(
-            "按住和弦垫试听，松开停止；点击步进槽后可写入序列",
+            "和弦垫试听 / 钢琴模式弹奏 · 点击步进槽可写入序列",
             11, QFont.Weight.Normal, theme.MUTED,
         ))
         hl.addLayout(titles)
         hl.addStretch(1)
+        self._instrument_seg = SegmentedControl([("chords", "和弦垫"), ("piano", "钢琴")], "chords", compact=True)
+        self._instrument_seg.changed.connect(self._on_instrument_changed)
+        hl.addWidget(self._instrument_seg)
         self._key_chip = Chip('<b style="color:#eafcff">C 大调</b>')
         hl.addWidget(self._key_chip)
         root.addWidget(head)
@@ -258,26 +264,26 @@ class MidiPage(QWidget):
         # 调性 / 音阶 / 八度 / 转位
         row1 = QWidget()
         r1 = QHBoxLayout(row1)
-        r1.setContentsMargins(18, 10, 18, 0)
-        r1.setSpacing(10)
+        r1.setContentsMargins(18, 6, 18, 0)
+        r1.setSpacing(6)
         r1.addWidget(make_label("调性", 11, QFont.Weight.Normal, theme.MUTED))
         self._root_combo = QComboBox()
         _style_combo(self._root_combo)
         for name in midi_mod.NOTE_NAMES:
             self._root_combo.addItem(name)
-        self._root_combo.setFixedWidth(64)
+        self._root_combo.setFixedWidth(56)
         self._root_combo.currentIndexChanged.connect(self._on_root_changed)
         r1.addWidget(self._root_combo)
         r1.addWidget(make_label("音阶", 11, QFont.Weight.Normal, theme.MUTED))
-        self._scale_seg = SegmentedControl([("major", "大调"), ("minor", "小调")], "major")
+        self._scale_seg = SegmentedControl([("major", "大调"), ("minor", "小调")], "major", compact=True)
         self._scale_seg.changed.connect(self._on_scale_changed)
         r1.addWidget(self._scale_seg)
         r1.addWidget(make_label("八度", 11, QFont.Weight.Normal, theme.MUTED))
-        self._octave_seg = SegmentedControl([("3", "3"), ("4", "4"), ("5", "5")], "4")
+        self._octave_seg = SegmentedControl([("3", "3"), ("4", "4"), ("5", "5")], "4", compact=True)
         self._octave_seg.changed.connect(self._on_octave_changed)
         r1.addWidget(self._octave_seg)
         r1.addWidget(make_label("转位", 11, QFont.Weight.Normal, theme.MUTED))
-        self._inv_seg = SegmentedControl([("0", "原位"), ("1", "一转"), ("2", "二转")], "0")
+        self._inv_seg = SegmentedControl([("0", "原位"), ("1", "一转"), ("2", "二转")], "0", compact=True)
         self._inv_seg.changed.connect(self._on_inversion_changed)
         r1.addWidget(self._inv_seg)
         r1.addStretch(1)
@@ -286,10 +292,10 @@ class MidiPage(QWidget):
         # 演奏方式 / 间隔 / 时值
         row2 = QWidget()
         r2 = QHBoxLayout(row2)
-        r2.setContentsMargins(18, 8, 18, 0)
-        r2.setSpacing(10)
+        r2.setContentsMargins(18, 4, 18, 0)
+        r2.setSpacing(6)
         r2.addWidget(make_label("演奏", 11, QFont.Weight.Normal, theme.MUTED))
-        self._mode_seg = SegmentedControl([("chord", "和弦"), ("strum", "扫弦"), ("arp", "琶音")], "chord")
+        self._mode_seg = SegmentedControl([("chord", "和弦"), ("strum", "扫弦"), ("arp", "琶音")], "chord", compact=True)
         self._mode_seg.changed.connect(self._on_play_mode_changed)
         r2.addWidget(self._mode_seg)
         r2.addWidget(make_label("间隔", 11, QFont.Weight.Normal, theme.MUTED))
@@ -311,12 +317,12 @@ class MidiPage(QWidget):
         r2.addStretch(1)
         root.addWidget(row2)
 
-        # 12 个和弦垫
-        pads_wrap = QWidget()
-        gl = QGridLayout(pads_wrap)
-        gl.setContentsMargins(18, 10, 18, 4)
-        gl.setHorizontalSpacing(8)
-        gl.setVerticalSpacing(8)
+        # 12 个和弦垫(紧凑版)
+        self._pads_wrap = QWidget()
+        gl = QGridLayout(self._pads_wrap)
+        gl.setContentsMargins(18, 6, 18, 2)
+        gl.setHorizontalSpacing(6)
+        gl.setVerticalSpacing(5)
         self._pads = []
         for i in range(12):
             pad = ChordPad({"name": "—", "degree": "", "note_names": [], "notes": []})
@@ -324,19 +330,30 @@ class MidiPage(QWidget):
             pad.released.connect(self._on_pad_released)
             self._pads.append(pad)
             gl.addWidget(pad, i // 4, i % 4)
-        root.addWidget(pads_wrap)
+        root.addWidget(self._pads_wrap)
+
+        # 钢琴模式:可点击 / 电脑键盘弹奏的迷你钢琴
+        self._piano_wrap = QWidget()
+        pl = QVBoxLayout(self._piano_wrap)
+        pl.setContentsMargins(18, 4, 18, 2)
+        self._piano = PianoWidget()
+        self._piano.note_on.connect(self._piano_note_on)
+        self._piano.note_off.connect(self._piano_note_off)
+        pl.addWidget(self._piano)
+        self._piano_wrap.setVisible(False)
+        root.addWidget(self._piano_wrap)
 
         # MIDI 层键盘预览
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
-        wl.setContentsMargins(18, 8, 18, 4)
+        wl.setContentsMargins(18, 4, 18, 0)
         self.keyboard = KeyboardWidget()
         wl.addWidget(self.keyboard)
         root.addWidget(wrap)
 
         foot = QWidget()
         fl = QHBoxLayout(foot)
-        fl.setContentsMargins(18, 8, 18, 12)
+        fl.setContentsMargins(18, 6, 18, 8)
         fl.setSpacing(12)
         self._chord_hint = make_label("按数字行 1–= 或 Q–] 触发 12 个和弦垫；数字行同时对应 C–B 音高类 LED", 11, QFont.Weight.Normal, theme.MUTED2)
         fl.addWidget(self._chord_hint)
@@ -351,10 +368,10 @@ class MidiPage(QWidget):
         root.setSpacing(0)
         head = QWidget()
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(18, 14, 18, 0)
+        hl.setContentsMargins(18, 10, 18, 0)
         hl.setSpacing(12)
         titles = QVBoxLayout()
-        titles.setSpacing(3)
+        titles.setSpacing(2)
         titles.addWidget(make_label("步进序列器", 14, QFont.Weight.DemiBold, spacing=0.2))
         titles.addWidget(make_label(
             "8 步循环 · 每步一个和弦 · 按 BPM 播放",
@@ -368,8 +385,8 @@ class MidiPage(QWidget):
 
         ctrl = QWidget()
         cl = QHBoxLayout(ctrl)
-        cl.setContentsMargins(18, 10, 18, 0)
-        cl.setSpacing(10)
+        cl.setContentsMargins(18, 6, 18, 0)
+        cl.setSpacing(8)
         self._seq_btn = TinyButton("▶ 播放")
         self._seq_btn.clicked.connect(self._on_seq_toggle)
         cl.addWidget(self._seq_btn)
@@ -382,25 +399,33 @@ class MidiPage(QWidget):
         self._bpm_out.setFixedWidth(30)
         cl.addWidget(self._bpm_out)
         cl.addWidget(make_label("每步", 11, QFont.Weight.Normal, theme.MUTED))
-        self._beats_seg = SegmentedControl([("1", "1 拍"), ("2", "2 拍"), ("4", "4 拍")], "1")
+        self._beats_seg = SegmentedControl([("1", "1 拍"), ("2", "2 拍"), ("4", "4 拍")], "1", compact=True)
         self._beats_seg.changed.connect(self._on_beats_changed)
         cl.addWidget(self._beats_seg)
         cl.addStretch(1)
+        root.addWidget(ctrl)
+
+        ctrl2 = QWidget()
+        c2 = QHBoxLayout(ctrl2)
+        c2.setContentsMargins(18, 6, 18, 0)
+        c2.setSpacing(8)
+        c2.addWidget(make_label("和弦模板", 11, QFont.Weight.Normal, theme.MUTED))
         self._prog_combo = QComboBox()
         _style_combo(self._prog_combo)
         for name, _ in midi_mod.PROGRESSIONS:
             self._prog_combo.addItem(name)
         self._prog_combo.setFixedWidth(190)
-        cl.addWidget(self._prog_combo)
+        c2.addWidget(self._prog_combo)
         fill_btn = TinyButton("填充模板")
         fill_btn.clicked.connect(self._on_progression_apply)
-        cl.addWidget(fill_btn)
-        root.addWidget(ctrl)
+        c2.addWidget(fill_btn)
+        c2.addStretch(1)
+        root.addWidget(ctrl2)
 
         slots_wrap = QWidget()
         sl = QHBoxLayout(slots_wrap)
-        sl.setContentsMargins(18, 10, 18, 0)
-        sl.setSpacing(6)
+        sl.setContentsMargins(18, 6, 18, 0)
+        sl.setSpacing(5)
         self._slots = []
         for i in range(8):
             slot = StepSlot(i)
@@ -411,7 +436,7 @@ class MidiPage(QWidget):
 
         foot = QWidget()
         fl = QHBoxLayout(foot)
-        fl.setContentsMargins(18, 10, 18, 12)
+        fl.setContentsMargins(18, 6, 18, 10)
         fl.setSpacing(10)
         assign_btn = TinyButton("写入选中步")
         assign_btn.clicked.connect(self._on_assign_step)
@@ -590,7 +615,23 @@ class MidiPage(QWidget):
         root.addWidget(body)
         return card
 
-    # ---------- 和弦 ----------
+    # ---------- 和弦 / 钢琴 ----------
+    def _on_instrument_changed(self, key: str):
+        self._instrument = key
+        if key == "piano":
+            self._stop_notes(clear_led=True, clear_preview=True)
+            self._pads_wrap.setVisible(False)
+            self._piano_wrap.setVisible(True)
+            self._piano.set_base(self._root_pc, self._octave)
+            self._chord_hint.setText("钢琴模式：点击琴键，或用 A S D F G H J K L ; ' 弹白键、W E T Y U O P 弹黑键；Z/X 切换八度")
+        else:
+            self._piano.release_all()
+            self._piano_codes.clear()
+            self._stop_notes(clear_led=True, clear_preview=True)
+            self._piano_wrap.setVisible(False)
+            self._pads_wrap.setVisible(True)
+            self._chord_hint.setText("按数字行 1–= 或 Q–] 触发 12 个和弦垫；数字行同时对应 C–B 音高类 LED")
+
     def _rebuild_chords(self):
         self._diatonic = midi_mod.diatonic_chords(self._root_pc, self._scale, self._octave, self._inversion)
         chords = midi_mod.all_pad_chords(self._root_pc, self._scale, self._octave, self._inversion)
@@ -598,6 +639,9 @@ class MidiPage(QWidget):
             pad.set_chord(chord)
         scale_name = "大调" if self._scale == "major" else "小调"
         self._key_chip.setText('<b style="color:#eafcff">%s %s</b>' % (midi_mod.NOTE_NAMES[self._root_pc], scale_name))
+        if hasattr(self, "_piano"):
+            self._piano_codes.clear()
+            self._piano.set_base(self._root_pc, self._octave)
 
     def _on_root_changed(self, index: int):
         self._root_pc = index % 12
@@ -711,11 +755,78 @@ class MidiPage(QWidget):
     def _on_pad_released(self):
         self._stop_notes(clear_led=True, clear_preview=True)
 
+    # ---------- 钢琴模式 ----------
+    def _piano_note_on(self, note: int):
+        self._active_notes.add(note)
+        if self._synth_on:
+            self._synth.note_on(note, self._velocity)
+        self._midi.note_on(note, self._velocity, self._channel)
+        notes = sorted(self._active_notes)
+        names = [midi_mod.midi_note_name(n) for n in notes]
+        self._cur_name.setText(" + ".join(names))
+        self._cur_notes.setText("钢琴模式 · 八度 %d" % self._octave)
+        self._cur_label.setText("点击或键盘弹奏 · Z/X 切换八度")
+        self._update_preview({"notes": notes})
+        self._send_led(midi_mod.chord_mask(notes))
+        self._led_status.setText("当前点亮: %s" % " ".join(names))
+
+    def _piano_note_off(self, note: int):
+        if note in self._active_notes:
+            self._synth.note_off(note)
+            self._midi.note_off(note, self._channel)
+            self._active_notes.discard(note)
+        if not self._active_notes:
+            self._send_led(0)
+            self._led_status.setText("当前点亮: 无")
+            self._update_preview(None)
+            self._cur_name.setText("—")
+            self._cur_notes.setText("尚未触发音符")
+            self._cur_label.setText("")
+        else:
+            notes = sorted(self._active_notes)
+            names = [midi_mod.midi_note_name(n) for n in notes]
+            self._cur_name.setText(" + ".join(names))
+            self._cur_notes.setText("钢琴模式 · 八度 %d" % self._octave)
+            self._update_preview({"notes": notes})
+            self._send_led(midi_mod.chord_mask(notes))
+
+    def _shift_octave(self, delta: int):
+        octave = max(3, min(5, self._octave + delta))
+        if octave == self._octave:
+            return
+        self._piano_codes.clear()
+        self._piano.release_all()
+        self._octave = octave
+        self._octave_seg.set_current(str(octave))
+        self._rebuild_chords()
+
     def handle_key(self, code: str, pressed: bool, repeat: bool = False):
-        """物理键盘 / 本机按键触发和弦垫:数字行 1–= 与 Q–] 映射到 12 个和弦垫。"""
+        """物理键盘 / 本机按键:和弦模式下 1–=/Q–] 触发 12 个和弦;钢琴模式下按 autopiano 键位弹奏。"""
         if not self.isVisible():
             return
         self.keyboard.flash_key(code)
+        if self._instrument == "piano":
+            if pressed:
+                if repeat:
+                    return
+                if code == "KeyZ":
+                    self._shift_octave(-1)
+                    return
+                if code == "KeyX":
+                    self._shift_octave(1)
+                    return
+                if code in self._piano_codes:
+                    return
+                note = self._piano.code_to_note(code)
+                if note is None:
+                    return
+                self._piano_codes[code] = note
+                self._piano.press_note(note)
+            else:
+                note = self._piano_codes.pop(code, None)
+                if note is not None:
+                    self._piano.release_note(note)
+            return
         idx = self._key_to_pad.get(code)
         if idx is None:
             return
@@ -902,6 +1013,9 @@ class MidiPage(QWidget):
         self._vel_out.setText(str(value))
 
     def _on_all_notes_off(self):
+        self._piano.release_all()
+        self._piano_codes.clear()
+        self._held_codes.clear()
         self._stop_notes(clear_led=True, clear_preview=True)
         self._synth.all_notes_off()
         self._midi.all_notes_off(self._channel)
@@ -922,6 +1036,9 @@ class MidiPage(QWidget):
     def on_leave(self):
         if self._seq_running:
             self._stop_sequence()
+        self._piano.release_all()
+        self._piano_codes.clear()
+        self._held_codes.clear()
         self._stop_notes(clear_led=True, clear_preview=True)
         if self._link is not None and self._link.is_connected():
             self._link.send("L restore")

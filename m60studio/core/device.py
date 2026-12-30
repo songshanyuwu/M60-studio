@@ -32,20 +32,40 @@ def _read_firmware(mount: str) -> str:
     return m.group(1) if m else first
 
 
-def _find_port() -> str:
+def find_ports() -> list[str]:
+    """返回可能连接 M60 的串口候选列表(有序、去重)。
+
+    优先 pyserial 识别出的 M60 VID/PID,其次 /dev/cu.usbmodem*。
+    外接 USB 键盘/串口设备也可能出现在 usbmodem 列表里,调用方必须用
+    PING/PONG 握手确认目标,不能仅凭端口打开成功就认为已连接。
+    """
+    ports: list[str] = []
+
+    def add(device: str):
+        if device and device not in ports:
+            ports.append(device)
+
     try:
         from serial.tools import list_ports  # type: ignore
 
         for p in list_ports.comports():
             if p.vid == VID and p.pid == PID:
-                return p.device
+                add(p.device)
     except Exception:
         pass
-    for pattern in ("/dev/cu.usbmodem*", "/dev/tty.usbmodem*"):
-        found = sorted(glob.glob(pattern))
-        if found:
-            return found[0]
-    return ""
+    for pattern in ("/dev/cu.usbmodem*",):
+        for port in sorted(glob.glob(pattern)):
+            add(port)
+    if not ports:
+        for pattern in ("/dev/tty.usbmodem*",):
+            for port in sorted(glob.glob(pattern)):
+                add(port)
+    return ports
+
+
+def _find_port() -> str:
+    ports = find_ports()
+    return ports[0] if ports else ""
 
 
 def detect() -> DeviceInfo:

@@ -31,7 +31,7 @@ class StatCard(QWidget):
         self._icon = icon
         self._accent_kind = accent if accent in ("cyan", "violet", "warm") else "cyan"
         self._spark = spark
-        self.setFixedHeight(102)
+        self.setFixedHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_value(self, value):

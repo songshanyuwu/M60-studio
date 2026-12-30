@@ -27,7 +27,15 @@ class DeviceLink(QObject):
 
     def __init__(self, port: str = None, parent=None):
         super().__init__(parent)
-        self._port = port
+        self._preferred_port = port
+        self._port = port or ""
+        self._last_good_port = None
+        self._candidates: list[str] = []
+        self._candidate_cursor = 0
+        self._candidates_refresh_at = 0.0
+        self._handshake_ok = False
+        self._handshake_deadline = 0.0
+        self._probe_timeout = 1.0
         self._fd = None
         self._lock = threading.Lock()
         self._running = False
@@ -36,6 +44,9 @@ class DeviceLink(QObject):
 
     def is_connected(self) -> bool:
         return self._connected
+
+    def connected_port(self) -> str:
+        return self._port if self._connected else ""
 
     def start(self):
         if self._thread is not None and self._thread.is_alive():
@@ -49,16 +60,32 @@ class DeviceLink(QObject):
         if self._thread is not None:
             self._thread.join(timeout=1.5)
             self._thread = None
-        self._close()
+        self._close(reset_cursor=True)
         self._set_connected(False)
 
     # ---------- 串口 ----------
-    def _open(self) -> bool:
-        port = self._port
-        if not port:
-            from .device import detect
+    def _next_candidate_port(self) -> str:
+        if self._preferred_port:
+            return self._preferred_port
+        now = time.monotonic()
+        if now >= self._candidates_refresh_at or not self._candidates:
+            from .device import find_ports
 
-            port = detect().port
+            ports = find_ports()
+            if self._last_good_port and self._last_good_port in ports:
+                ports.remove(self._last_good_port)
+                ports.insert(0, self._last_good_port)
+            if ports != self._candidates:
+                self._candidates = ports
+                self._candidate_cursor = 0
+            self._candidates_refresh_at = now + 1.5
+        if not self._candidates:
+            return ""
+        port = self._candidates[self._candidate_cursor % len(self._candidates)]
+        self._candidate_cursor = (self._candidate_cursor + 1) % len(self._candidates)
+        return port
+
+    def _open(self, port: str) -> bool:
         if not port:
             return False
         try:
@@ -72,9 +99,11 @@ class DeviceLink(QObject):
         with self._lock:
             self._fd = fd
         self._port = port
+        self._handshake_ok = False
+        self._handshake_deadline = time.monotonic() + self._probe_timeout
         return True
 
-    def _close(self):
+    def _close(self, reset_cursor: bool = False):
         with self._lock:
             if self._fd is not None:
                 try:
@@ -82,6 +111,10 @@ class DeviceLink(QObject):
                 except OSError:
                     pass
                 self._fd = None
+        self._handshake_ok = False
+        if reset_cursor:
+            self._candidate_cursor = 0
+            self._candidates_refresh_at = 0.0
 
     def _set_connected(self, value: bool):
         if value != self._connected:
@@ -92,18 +125,24 @@ class DeviceLink(QObject):
         buf = b""
         while self._running:
             if self._fd is None:
-                if not self._open():
+                port = self._next_candidate_port()
+                if not port or not self._open(port):
                     self._set_connected(False)
-                    time.sleep(1.0)
+                    time.sleep(0.2)
                     continue
                 buf = b""
-                self._set_connected(True)
                 self.send("PING")
-                self.send("L state")
+                continue
+            if not self._handshake_ok and time.monotonic() >= self._handshake_deadline:
+                # 端口打开成功但没有 M60 的 PING/PONG 应答:可能是外接 USB 键盘/
+                # 其它串口设备占用了 usbmodem 节点,关闭后继续尝试下一个候选
+                self._close()
+                self._set_connected(False)
+                continue
             try:
                 r, _, _ = select.select([self._fd], [], [], 0.05)
             except (OSError, ValueError):
-                self._close()
+                self._close(reset_cursor=True)
                 self._set_connected(False)
                 continue
             if not r:
@@ -113,7 +152,7 @@ class DeviceLink(QObject):
             except BlockingIOError:
                 continue
             except OSError:
-                self._close()
+                self._close(reset_cursor=True)
                 self._set_connected(False)
                 continue
             if not chunk:
@@ -121,7 +160,17 @@ class DeviceLink(QObject):
             buf += chunk
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
-                self._handle_line(line.strip().decode("utf-8", "replace"))
+                text = line.strip().decode("utf-8", "replace")
+                if not self._handshake_ok:
+                    if text == "PONG" or text.startswith("STATE "):
+                        self._handshake_ok = True
+                        self._last_good_port = self._port
+                        self._set_connected(True)
+                        self.send("L state")
+                        if text.startswith("STATE "):
+                            self._handle_line(text)
+                    continue
+                self._handle_line(text)
 
     def _handle_line(self, line: str):
         if not line:

@@ -15,12 +15,16 @@ from PySide6.QtCore import QDate, QPointF, QRectF, QSize, Qt, QThread, QTimer, S
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QComboBox,
     QDateEdit,
     QDialog,
     QDialogButtonBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -29,11 +33,14 @@ from PySide6.QtWidgets import (
 from .. import theme
 from ..core import device as device_mod
 from ..core.light import hue_deg_to_byte
+from ..core.settings import SettingsStore
+from ..core.sounds import TYPING_SOUNDS, TypingSoundPlayer
 from ..core.stats import MATRIX_TO_CODE, StatsStore, TypingMeter, key_label, normalize_heat
 from ..keyboard_layout import DEMO_HEAT
 from ..widgets.bars import HOURS, NOW_HOUR, TOP_KEYS, SpeedBars, TopKeys
 from ..widgets.common import (Avatar, Card, Chip, SegmentedControl, TinyButton, font,
-                              make_label, style_dialog)
+                              make_label, style_combo, style_dialog, style_scroll,
+                              style_soft_accent_button)
 from ..widgets.keyboard import KeyboardWidget
 from ..widgets.light_card import LightCard
 from ..widgets.statcards import StatCard
@@ -172,7 +179,7 @@ class StatusCard(Card):
         wl.setContentsMargins(16, 12, 16, 12)
         self.grid = StatusGrid([
             ("当前模式", "普通输入", "可切换"),
-            ("当前层", "导航层", ""),
+            ("当前层", "普通输入", ""),
             ("LED 背光", "64 颗 · 72%", ""),
             ("连接状态", "USB-C", "稳定"),
         ])
@@ -246,6 +253,15 @@ class StatsPage(QWidget):
         self._last_local = {}
         self._last_device = {}
         self._sync_pending = False
+        self._compact = None
+        self._responsive_timer = QTimer(self)
+        self._responsive_timer.setSingleShot(True)
+        self._responsive_timer.setInterval(0)
+        self._responsive_timer.timeout.connect(self._apply_responsive_layout)
+
+        self.settings = SettingsStore()
+        self._typing_sound = TypingSoundPlayer()
+        self._typing_sound.set_sound(self.settings.get("typing_sound", "blue"))
 
         self._sync_timeout = QTimer(self)
         self._sync_timeout.setSingleShot(True)
@@ -261,14 +277,29 @@ class StatsPage(QWidget):
         self._flush_timer.timeout.connect(self.store.flush)
         self._flush_timer.start()
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 22, 24, 24)
-        root.setSpacing(16)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # 极端窄窗口下允许横向滚动作为兜底,正常/最小窗口由响应式布局完整容纳
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        style_scroll(scroll)
+        content = QWidget()
+        content.setStyleSheet("background: transparent;")
+        root = QVBoxLayout(content)
+        root.setContentsMargins(20, 10, 22, 8)
+        root.setSpacing(8)
+        self._content_root = root
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        self._scroll = scroll
 
         root.addWidget(self._build_topbar())
 
         stats = QHBoxLayout()
-        stats.setSpacing(14)
+        stats.setSpacing(12)
         self._wpm_card = StatCard(
             "当前速度", [("96", "big"), ("WPM", "small")],
             [("↑ 8%", theme.MINT, True), (" 较昨日", theme.MUTED2, False)],
@@ -294,15 +325,16 @@ class StatsPage(QWidget):
         root.addLayout(stats)
 
         grid = QHBoxLayout()
-        grid.setSpacing(16)
+        grid.setSpacing(12)
+        self._grid = grid
         left = QVBoxLayout()
-        left.setSpacing(16)
+        left.setSpacing(8)
         left.addWidget(self._build_keyboard_card())
         left.addWidget(self._build_chart_card(), 1)
         grid.addLayout(left, 1)
 
         right = QVBoxLayout()
-        right.setSpacing(16)
+        right.setSpacing(10)
         self._light_card = LightCard()
         self._light_card.setFixedWidth(318)
         self._light_card.brightness_changed.connect(self._on_brightness)
@@ -318,7 +350,79 @@ class StatsPage(QWidget):
         foot.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(foot)
 
+        self._apply_typing_sound_setting()
         self._refresh_view()
+        self._apply_responsive_layout()
+
+    # ---------- 响应式布局 ----------
+    def _apply_responsive_layout(self):
+        """根据可视宽度切换常规/紧凑尺寸,确保右侧灯光与状态卡完整可见。"""
+        if not hasattr(self, "_scroll"):
+            return
+        viewport_w = self._scroll.viewport().width()
+        if viewport_w <= 0:
+            viewport_w = self.width()
+        compact = viewport_w < 1100
+        if compact == self._compact:
+            return
+        self._compact = compact
+        if compact:
+            self._content_root.setContentsMargins(12, 6, 12, 4)
+            self._content_root.setSpacing(6)
+            self._grid.setSpacing(6)
+            right_w = 289
+            self._kb_foot_grid.setContentsMargins(12, 4, 12, 4)
+            self._kb_head_layout.setContentsMargins(12, 8, 12, 0)
+            self._kb_head_layout.setSpacing(6)
+        else:
+            self._content_root.setContentsMargins(20, 10, 22, 8)
+            self._content_root.setSpacing(8)
+            self._grid.setSpacing(12)
+            right_w = 318
+            self._kb_foot_grid.setContentsMargins(18, 6, 18, 6)
+            self._kb_head_layout.setContentsMargins(18, 10, 18, 0)
+            self._kb_head_layout.setSpacing(8)
+        self._light_card.setFixedWidth(right_w)
+        self._status_card.setFixedWidth(right_w)
+        self._layout_footer(compact)
+        content = self._scroll.widget()
+        if content is not None:
+            content.updateGeometry()
+
+    def _layout_footer(self, compact: bool):
+        if getattr(self, "_foot_compact", None) == compact:
+            return
+        self._foot_compact = compact
+        grid = self._kb_foot_grid
+        for widget in (self._legend, self._sync_label, self._sound_caption, self._sound_combo):
+            grid.removeWidget(widget)
+        for col in range(6):
+            grid.setColumnStretch(col, 0)
+        if compact:
+            # 窄窗口:图例与音效一行,同步说明独占第二行,保证完整显示不截断
+            grid.addWidget(self._legend, 0, 0)
+            grid.setColumnStretch(1, 1)
+            grid.addWidget(self._sound_caption, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(self._sound_combo, 0, 3)
+            grid.addWidget(self._sync_label, 1, 0, 1, 4)
+        else:
+            grid.addWidget(self._legend, 0, 0)
+            grid.addWidget(self._sync_label, 0, 1)
+            grid.setColumnStretch(2, 1)
+            grid.addWidget(self._sound_caption, 0, 3)
+            grid.addWidget(self._sound_combo, 0, 4)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "_scroll"):
+            return
+        # 等 QScrollArea 完成布局后再读取 viewport 宽度
+        if self._responsive_timer is not None:
+            self._responsive_timer.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._apply_responsive_layout)
 
     # ---------- 构建 ----------
     def _build_topbar(self) -> QWidget:
@@ -338,8 +442,8 @@ class StatsPage(QWidget):
         self._range_seg = SegmentedControl([("today", "今日"), ("week", "本周"), ("custom", "自定义")], "today")
         self._range_seg.changed.connect(self._on_range_changed)
         hl.addWidget(self._range_seg)
-        hl.addWidget(Chip('<span style="color:#5ce1e6">●</span> 当前层 <b style="color:#eafcff">导航层</b>'))
-        hl.addWidget(Chip('模式 <b style="color:#eafcff">普通输入</b>'))
+        hl.addWidget(Chip('<span style="color:#5ce1e6">●</span> 当前层 <b style="color:#eafcff">普通输入</b>'))
+        hl.addWidget(Chip('数据 <b style="color:#eafcff">实时统计</b>'))
         hl.addWidget(Avatar("宋"))
         return bar
 
@@ -350,18 +454,29 @@ class StatsPage(QWidget):
         root.setSpacing(0)
 
         head = QWidget()
+        self._kb_head = head
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(18, 16, 18, 0)
-        hl.setSpacing(10)
+        self._kb_head_layout = hl
+        hl.setContentsMargins(18, 10, 18, 0)
+        hl.setSpacing(8)
         titles = QVBoxLayout()
-        titles.setSpacing(4)
+        titles.setSpacing(2)
         titles.addWidget(make_label("键盘热力图", 14, QFont.Weight.DemiBold, spacing=0.2))
-        titles.addWidget(make_label(
-            "60 键布局 · 颜色越暖代表使用越频繁 · 橙色角标为导航层功能",
+        subtitle = make_label(
+            "60 键 · 越暖越频繁 · 橙=导航/翻页 · 青=组合功能",
             11, QFont.Weight.Normal, theme.MUTED,
-        ))
+        )
+        subtitle.setToolTip("60 键布局 · 颜色越暖越频繁 · 橙色=导航/翻页 · 青色=组合功能")
+        titles.addWidget(subtitle)
         hl.addLayout(titles)
         hl.addStretch(1)
+        self._marker_btn = TinyButton("功能标记")
+        self._marker_btn.setCheckable(True)
+        self._marker_btn.setChecked(True)
+        self._marker_btn.setToolTip("显示/隐藏键帽上的导航与组合功能角标")
+        style_soft_accent_button(self._marker_btn)
+        self._marker_btn.toggled.connect(lambda on: self.keyboard.set_show_markers(on))
+        hl.addWidget(self._marker_btn)
         self._sync_btn = TinyButton("从键盘同步")
         self._sync_btn.clicked.connect(self._on_sync_clicked)
         hl.addWidget(self._sync_btn)
@@ -370,23 +485,41 @@ class StatsPage(QWidget):
         hl.addWidget(self._seg)
         root.addWidget(head)
 
+        # 时间范围说明独占一行,避免真实同步后的长文案撑宽标题栏、把右侧卡片挤出可视区
+        range_row = QWidget()
+        rl = QHBoxLayout(range_row)
+        rl.setContentsMargins(18, 2, 18, 0)
+        rl.setSpacing(0)
+        self._heat_range_label = make_label("", 11, QFont.Weight.Medium, theme.MUTED2)
+        self._heat_range_label.setToolTip("当前热力图的统计时间范围")
+        rl.addWidget(self._heat_range_label)
+        rl.addStretch(1)
+        root.addWidget(range_row)
+
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
-        wl.setContentsMargins(22, 22, 22, 6)
+        wl.setContentsMargins(18, 8, 18, 2)
         self.keyboard = KeyboardWidget()
+        self.keyboard.set_white_mode(True)
         wl.addWidget(self.keyboard)
         root.addWidget(wrap)
 
         foot = QWidget()
-        fl = QHBoxLayout(foot)
-        fl.setContentsMargins(22, 12, 22, 14)
-        fl.setSpacing(12)
+        self._kb_foot_grid = QGridLayout(foot)
+        self._kb_foot_grid.setContentsMargins(18, 6, 18, 6)
+        self._kb_foot_grid.setHorizontalSpacing(10)
+        self._kb_foot_grid.setVerticalSpacing(4)
         self._legend = LegendScale()
-        fl.addWidget(self._legend)
         self._sync_label = make_label("", 11, QFont.Weight.Normal, theme.MUTED2)
-        fl.addWidget(self._sync_label)
-        fl.addStretch(1)
-        fl.addWidget(HintLabel("在键盘上敲击任意键，可预览实时高亮"))
+        self._sound_caption = make_label("敲击音", 11, QFont.Weight.Normal, theme.MUTED2)
+        self._sound_combo = QComboBox()
+        self._sound_combo.setFont(font(11))
+        for key, label in TYPING_SOUNDS:
+            self._sound_combo.addItem(label, key)
+        style_combo(self._sound_combo)
+        self._sound_combo.setFixedWidth(116)
+        self._sound_combo.currentIndexChanged.connect(self._on_typing_sound_changed)
+        self._foot_compact = None
         root.addWidget(foot)
         return card
 
@@ -398,10 +531,10 @@ class StatsPage(QWidget):
 
         head = QWidget()
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(18, 16, 18, 0)
+        hl.setContentsMargins(18, 10, 18, 0)
         hl.setSpacing(12)
         titles = QVBoxLayout()
-        titles.setSpacing(4)
+        titles.setSpacing(2)
         titles.addWidget(make_label("分时击键速度", 14, QFont.Weight.DemiBold, spacing=0.2))
         self._chart_desc = make_label(
             "今日 00:00 至当前 · 单位 WPM · 橙色为当前时段",
@@ -416,7 +549,7 @@ class StatsPage(QWidget):
 
         body = QWidget()
         bl = QHBoxLayout(body)
-        bl.setContentsMargins(18, 14, 18, 14)
+        bl.setContentsMargins(18, 6, 18, 8)
         bl.setSpacing(16)
         self._bars = SpeedBars()
         bl.addWidget(self._bars, 1)
@@ -466,14 +599,8 @@ class StatsPage(QWidget):
         agg = self.store.aggregate(start, end)
         today_day = self.store.load_day(today.isoformat())
         is_today = self._range == "today"
-        demo = (
-            is_today
-            and not today_day["keys"]
-            and not today_day["heat"]
-            and not today_day["focus_seconds"]
-            and not any(today_day["hours"])
-            and not today_day.get("pomodoro")
-        )
+        # 仅当全库没有任何真实记录时展示演示数据;一旦有过真实打字/同步,空区间显示真实 0 值
+        demo = not agg["has_data"] and not self.store.has_any_data()
         self._demo = demo
 
         if demo:
@@ -486,6 +613,8 @@ class StatsPage(QWidget):
             self._sync_label.setText("演示数据 · 敲击键盘或点击「从键盘同步」切换为真实数据")
             self._avg_chip.setText('今日 <b style="color:#eafcff">均值 82</b>')
             self._chart_desc.setText("今日 00:00 至当前 · 单位 WPM · 橙色为当前时段")
+            self._heat_range_label.setText("热力图时间范围：演示数据（示例，不来自真实记录）")
+            self._heat_range_label.setToolTip(self._heat_range_label.text())
         else:
             keys_total = sum(agg["keys"].values())
             backspace, enter = agg["backspace"], agg["enter"]
@@ -513,15 +642,18 @@ class StatsPage(QWidget):
                 self._chart_desc.setText("今日 00:00 至当前 · 单位 WPM · 橙色为当前时段")
             else:
                 self._chart_desc.setText("%s · 单位 WPM · 按小时均值" % self._range_text(start, end))
+            self._heat_range_label.setText(self._heat_range_text(start, end, is_today, agg))
+            self._heat_range_label.setToolTip(self._heat_range_label.text())
 
         # 顶部副标题
         if is_today:
             date_text = "%d 年 %d 月 %d 日 · %s" % (today.year, today.month, today.day, WEEKDAYS[today.weekday()])
         else:
             date_text = self._range_text(start, end)
+        status_html = ('<span style="color:#ffb020">● 演示数据模式</span>' if demo
+                       else '<span style="color:#7ee8c0">● 数据实时同步</span>')
         self._sub_label.setText(
-            '<span style="color:#7c8699">%s</span>&nbsp;&nbsp;'
-            '<span style="color:#7ee8c0">● 数据实时同步</span>' % date_text
+            '<span style="color:#7c8699">%s</span>&nbsp;&nbsp;%s' % (date_text, status_html)
         )
 
         # 指标卡
@@ -550,6 +682,48 @@ class StatsPage(QWidget):
         self._bars.set_data(hours, hot)
         self._top_keys.set_items(top_items)
 
+    def _heat_range_text(self, start: datetime.date, end: datetime.date, is_today: bool, agg: dict) -> str:
+        """生成热力图统计时间范围说明(标注在键盘热力图上方)。"""
+        if is_today:
+            if agg.get("heat_source") == "nvm":
+                synced = agg.get("heat_synced_at") or "时间未记录"
+                extra = " + 本地实时击键" if agg.get("keys") else ""
+                return "热力图时间范围：键盘 NVM 累计%s（自计数清零起，无明确起点）· 同步于 %s" % (extra, synced)
+            now_hm = datetime.datetime.now().strftime("%H:%M")
+            return "热力图时间范围：%s 00:00 — 现在 %s" % (start.isoformat(), now_hm)
+        today = datetime.date.today()
+        if end == today:
+            now_hm = datetime.datetime.now().strftime("%m-%d %H:%M")
+            return "热力图时间范围：%s 00:00 — 现在 %s" % (start.isoformat(), now_hm)
+        if start == end:
+            return "热力图时间范围：%s 00:00 — 23:59" % start.isoformat()
+        return "热力图时间范围：%s 00:00 — %s 23:59" % (start.isoformat(), end.isoformat())
+
+    # ---------- 打字音效 ----------
+    def apply_typing_sound_setting(self, key: str = None, preview: bool = False):
+        """重新读取偏好并立即应用音效;preview=True 时选择后立刻试听。"""
+        self.settings.load()
+        active_key = key or self.settings.get("typing_sound", "blue")
+        self._typing_sound.set_sound(active_key)
+        idx = self._sound_combo.findData(active_key)
+        if idx >= 0:
+            self._sound_combo.blockSignals(True)
+            self._sound_combo.setCurrentIndex(idx)
+            self._sound_combo.blockSignals(False)
+        if preview and active_key != "off":
+            self._typing_sound.play()
+
+    def _apply_typing_sound_setting(self):
+        self.apply_typing_sound_setting()
+
+    def _on_typing_sound_changed(self, index: int):
+        key = self._sound_combo.itemData(index)
+        if not key:
+            return
+        self.settings.set("typing_sound", key)
+        self._typing_sound.set_sound(key)
+        self._typing_sound.play()
+
     # ---------- 设备连接 ----------
     def set_link(self, link):
         self._link = link
@@ -565,7 +739,7 @@ class StatsPage(QWidget):
     def _on_link_connected(self, connected: bool):
         self._status_card.grid.set_cells([
             ("当前模式", "普通输入", "可切换"),
-            ("当前层", "导航层", ""),
+            ("当前层", "普通输入", ""),
             ("LED 背光", "64 颗 · 72%", ""),
             ("连接状态", "USB-C" if connected else "未连接", "稳定" if connected else ""),
         ])
@@ -581,7 +755,7 @@ class StatsPage(QWidget):
         pct = int(round(val / 255.0 * 100)) if (enabled and mode != 0) else 0
         self._status_card.grid.set_cells([
             ("当前模式", "普通输入", "可切换"),
-            ("当前层", "导航层", ""),
+            ("当前层", "普通输入", ""),
             ("LED 背光", "64 颗 · %d%%" % pct, ""),
             ("连接状态", "USB-C", "稳定"),
         ])
@@ -688,6 +862,8 @@ class StatsPage(QWidget):
                 self._last_local[code] = now
                 return
             self._last_local[code] = now
+        if self._typing_sound.key != "off":
+            self._typing_sound.play()
         today = datetime.date.today()
         date_str = today.isoformat()
         hour = datetime.datetime.now().hour
@@ -701,6 +877,8 @@ class StatsPage(QWidget):
     def reload(self):
         self.store.flush()
         self.store = StatsStore()
+        self.settings.load()
+        self._apply_typing_sound_setting()
         self._refresh_view()
 
     def shutdown(self):

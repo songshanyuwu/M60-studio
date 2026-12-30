@@ -22,4 +22,6 @@ if [ -f "$PLIST" ]; then
   /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'M60 Studio 需要访问音频输入设备以实现音乐律动（可选择 BlackHole 等环回设备）'" "$PLIST" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string 'M60 Studio 使用系统通知提醒番茄钟结束'" "$PLIST" 2>/dev/null || true
 fi
+# 修改 Info.plist 后必须重新 ad-hoc 签名,否则 code signature 失效
+codesign --force --deep --sign - "dist/M60 Studio.app"
 echo "Built: dist/M60 Studio.app"

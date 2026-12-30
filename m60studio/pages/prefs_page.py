@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from .. import __version__, theme
 from ..core import device as device_mod
 from ..core.settings import DEFAULTS, SettingsStore
+from ..core.sounds import TYPING_SOUNDS
 from ..core.stats import data_root
 from ..widgets.common import (Card, Chip, TinyButton, font, make_label,
                               style_checkbox, style_combo)
@@ -40,6 +41,7 @@ START_PAGES = [
 
 class PrefsPage(QWidget):
     settings_changed = Signal()
+    typing_sound_changed = Signal(str)
     reset_requested = Signal()
 
     def __init__(self, parent=None):
@@ -129,6 +131,16 @@ class PrefsPage(QWidget):
             self._start_combo.addItem(label, key)
         self._start_combo.currentIndexChanged.connect(self._on_start_page_changed)
         bl.addWidget(self._start_combo)
+
+        bl.addSpacing(4)
+        bl.addWidget(make_label("打字敲击音效", 11.5, QFont.Weight.Normal, theme.SECONDARY))
+        self._typing_combo = QComboBox()
+        self._typing_combo.setFont(font(12))
+        style_combo(self._typing_combo)
+        for key, label in TYPING_SOUNDS:
+            self._typing_combo.addItem(label, key)
+        self._typing_combo.currentIndexChanged.connect(self._on_typing_sound_changed)
+        bl.addWidget(self._typing_combo)
         root.addWidget(body)
         return card
 
@@ -208,6 +220,12 @@ class PrefsPage(QWidget):
             self._start_combo.blockSignals(True)
             self._start_combo.setCurrentIndex(idx)
             self._start_combo.blockSignals(False)
+        sound = self._settings.get("typing_sound", "blue")
+        sidx = self._typing_combo.findData(sound)
+        if sidx >= 0:
+            self._typing_combo.blockSignals(True)
+            self._typing_combo.setCurrentIndex(sidx)
+            self._typing_combo.blockSignals(False)
 
     def _on_check(self, key: str, checked: bool):
         self._settings.set(key, bool(checked))
@@ -219,6 +237,15 @@ class PrefsPage(QWidget):
         if key:
             self._settings.set("start_page", key)
             self._flash_saved()
+            self.settings_changed.emit()
+
+    def _on_typing_sound_changed(self, index: int):
+        key = self._typing_combo.itemData(index)
+        if key:
+            self._settings.set("typing_sound", key)
+            self._flash_saved()
+            # 立即同步到正在工作的打字统计音效播放器并试听(关闭时不发声)
+            self.typing_sound_changed.emit(key)
             self.settings_changed.emit()
 
     def _flash_saved(self):
@@ -290,6 +317,7 @@ class PrefsPage(QWidget):
         self._update_device()
 
     def showEvent(self, event):
+        self._settings.load()
         self._sync_controls()
         self._update_device()
         super().showEvent(event)

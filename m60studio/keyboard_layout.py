@@ -7,6 +7,7 @@ Key: (x, y, w, code, main, sub, nav, style)
   main  : 主刻字
   sub   : 副刻字(shift 符号,键帽左上角)
   nav   : 导航层功能角标(橙色)
+  marks : 其他组合功能角标(青色,如 L1/L2/L3/L4、音量、宏)
   style : 'std' | 'small' | 'tiny' 刻字字号档
 """
 from dataclasses import dataclass
@@ -22,12 +23,38 @@ class Key:
     sub: str = ""
     nav: str = ""
     style: str = "std"
+    marks: tuple = ()
+
+
+# 键帽上额外标注的组合功能(按住 Fn/导航/B 等触发)
+FUNCTION_MARKS = {
+    "Backquote": ("`",),
+    "KeyD": ("L2",),
+    "KeyB": ("L3",),
+    "KeyM": ("M0",),
+    "KeyP": ("Susp",),
+    "Semicolon": ("RCtrl",),
+    "ShiftLeft": ("L4",),
+    "ShiftRight": ("L4",),
+    "BracketLeft": ("Vol-",),
+    "BracketRight": ("Vol+",),
+    "Backslash": ("Mute",),
+}
+# 导航/方向角标(补全底行 Tap-key 的上下左右)
+NAV_OVERRIDES = {
+    "AltRight": "←",
+    "MetaRight": "↓",
+    "ContextMenu": "↑",
+    "ControlRight": "→",
+}
 
 
 def _row(y, spec, start=0.0):
     keys, x = [], start
     for m, s, c, w, nav, st in spec:
-        keys.append(Key(x=x, y=y, w=w, code=c, main=m, sub=s, nav=nav, style=st))
+        nav = NAV_OVERRIDES.get(c, nav)
+        keys.append(Key(x=x, y=y, w=w, code=c, main=m, sub=s, nav=nav, style=st,
+                        marks=FUNCTION_MARKS.get(c, ())))
         x += w
     return keys
 

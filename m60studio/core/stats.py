@@ -77,6 +77,7 @@ def _empty_day(date_str: str) -> dict:
         "keys": {},
         "heat": {},
         "heat_source": "",
+        "heat_synced_at": "",
         "hours": [0] * 24,
         "backspace": 0,
         "enter": 0,
@@ -95,6 +96,7 @@ class StatsStore:
         os.makedirs(self.dir, exist_ok=True)
         self._days = {}
         self._dirty = set()
+        self._any_cache = False
 
     def _path(self, date_str: str) -> str:
         return os.path.join(self.dir, date_str + ".json")
@@ -141,6 +143,7 @@ class StatsStore:
 
     def _touch(self, date_str: str):
         self._dirty.add(date_str)
+        self._any_cache = True
 
     def record_key(self, code: str, date_str: str = None) -> dict:
         date_str = date_str or today_str()
@@ -188,7 +191,37 @@ class StatsStore:
         day = self.load_day(date_str)
         day["heat"] = {k: int(v) for k, v in counts.items() if v > 0}
         day["heat_source"] = source
+        day["heat_synced_at"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         self._touch(date_str)
+
+    def has_any_data(self) -> bool:
+        """是否存在任意一天的真实统计记录(用于决定是否展示演示数据)。"""
+        if self._any_cache:
+            return True
+        if any(self._has_content(day) for day in self._days.values()):
+            self._any_cache = True
+            return True
+        try:
+            names = os.listdir(self.dir)
+        except OSError:
+            return False
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(self.dir, name), "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if isinstance(loaded, dict) and self._has_content(loaded):
+                self._any_cache = True
+                return True
+        return False
+
+    @staticmethod
+    def _has_content(day: dict) -> bool:
+        return bool(day.get("keys") or day.get("heat") or day.get("focus_seconds")
+                    or any(day.get("hours") or []) or day.get("pomodoro"))
 
     def dates_in_range(self, start: datetime.date, end: datetime.date):
         out = []
@@ -208,13 +241,17 @@ class StatsStore:
         wpm = 0
         pomodoro = pomodoro_seconds = 0
         has_data = False
+        heat_source = ""
+        heat_synced_at = ""
         for day in days:
-            if day["keys"] or day["heat"] or day["focus_seconds"] or any(day["hours"]) or day.get("pomodoro"):
+            if self._has_content(day):
                 has_data = True
             for k, v in day["keys"].items():
                 keys[k] = keys.get(k, 0) + v
             if day["heat"]:
                 base_heat = dict(day["heat"])
+                heat_source = day.get("heat_source", "") or heat_source
+                heat_synced_at = day.get("heat_synced_at", "") or heat_synced_at
             for i, v in enumerate(day["hours"]):
                 hours_sum[i] += v
             backspace += day["backspace"]
@@ -233,6 +270,8 @@ class StatsStore:
             "dates": dates,
             "keys": keys,
             "heat": heat,
+            "heat_source": heat_source,
+            "heat_synced_at": heat_synced_at,
             "hours": hours,
             "backspace": backspace,
             "enter": enter,

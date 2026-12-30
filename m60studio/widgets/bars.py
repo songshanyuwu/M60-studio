@@ -22,7 +22,7 @@ class SpeedBars(QWidget):
         super().__init__(parent)
         self._hours = list(hours if hours is not None else HOURS)
         self._now = now_hour
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(120)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_data(self, hours, now_hour=None):
@@ -80,6 +80,13 @@ class SpeedBars(QWidget):
                 p.setBrush(QColor(theme.WARM_TEXT))
                 p.drawEllipse(dot, 2.5, 2.5)
 
+        # 空数据占位提示
+        if not any(self._hours):
+            p.setOpacity(1.0)
+            p.setFont(font(11))
+            p.setPen(QColor(theme.MUTED2))
+            p.drawText(QRectF(0, top_pad, w, chart_h), Qt.AlignmentFlag.AlignCenter, "该时间段暂无击键记录")
+
         # 时间轴
         p.setOpacity(1.0)
         p.setFont(font(10, mono=True))
@@ -121,9 +128,15 @@ class TopKeys(QWidget):
         p.setPen(QColor(theme.MUTED))
         p.drawText(QPointF(14, 12), "高频按键 TOP 5")
 
-        y = 26.0
-        row_h = 27.0
-        badge_font = font(11, QFont.Weight.DemiBold, mono=True)
+        if not self._items:
+            p.setFont(font(11))
+            p.setPen(QColor(theme.MUTED2))
+            p.drawText(QRectF(14, 26, w - 14, max(20, h - 26)), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, "暂无按键记录")
+            return
+
+        y = 24.0
+        row_h = 23.0
+        badge_font = font(10.5, QFont.Weight.DemiBold, mono=True)
         badge_fm = QFontMetricsF(badge_font)
         for label, pct, count in self._items:
             bw = max(24.0, badge_fm.horizontalAdvance(label) + 10.0)
@@ -151,3 +164,4 @@ class TopKeys(QWidget):
             p.setPen(QColor(theme.MUTED))
             p.drawText(QRectF(w - 40, y, 40, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, count)
             y += row_h
+

@@ -169,10 +169,11 @@ class SegmentedControl(QWidget):
 
     changed = Signal(str)
 
-    def __init__(self, options, current=None, parent=None):
+    def __init__(self, options, current=None, parent=None, compact: bool = False):
         super().__init__(parent)
         self._options = list(options)
         self._current = current if current is not None else self._options[0][0]
+        self._compact = compact
         self._hover = -1
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -190,17 +191,19 @@ class SegmentedControl(QWidget):
 
     def sizeHint(self) -> QSize:
         fm = self.fontMetrics()
+        pad = 15 if self._compact else 24
         w = 6
         for _, label in self._options:
-            w += fm.horizontalAdvance(label) + 24 + 2
-        return QSize(w, 30)
+            w += fm.horizontalAdvance(label) + pad + 2
+        return QSize(w, 28 if self._compact else 30)
 
     def _button_rects(self):
         fm = self.fontMetrics()
+        pad = 15 if self._compact else 24
         rects = []
         x = 3.0
         for key, label in self._options:
-            w = fm.horizontalAdvance(label) + 24
+            w = fm.horizontalAdvance(label) + pad
             rects.append((key, QRectF(x, 3, w, self.height() - 6)))
             x += w + 2
         return rects
